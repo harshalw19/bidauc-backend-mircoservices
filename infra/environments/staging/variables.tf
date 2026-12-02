@@ -68,3 +68,39 @@ variable "single_nat_gateway" {
   type        = bool
   default     = true
 }
+
+variable "deployer_role_arn" {
+  type    = string
+  default = "arn:aws:iam::853149252707:role/bidauc-terraform-deployer"
+}
+
+variable "permissions_boundary_arn" {
+  type    = string
+  default = "arn:aws:iam::853149252707:policy/bidauc-permissions-boundary"
+}
+
+variable "admin_principal_arns" {
+  description = "Human IAM principals that get kubectl admin"
+  type        = list(string)
+}
+
+variable "api_allowed_cidrs" {
+  description = "CIDRs allowed to reach the public Kubernetes API"
+  type        = list(string)
+}
+
+variable "docdb_engine_version" {
+  type = string
+}
+
+variable "docdb_parameter_group_family" {
+  type = string
+}
+
+variable "docdb_instance_class" {
+  type = string
+}
+
+variable "docdb_databases" {
+  type = map(string)
+}

@@ -1,0 +1,17 @@
+# services/auth-service/values-staging.yaml
+image:
+  repository: 853149252707.dkr.ecr.ap-south-1.amazonaws.com/bidauc/auth-service
+  tag: main-eeda46a            # the only line CI changes on each release
+replicaCount: 1
+containerPort: 3001
+ingress:
+  enabled: true
+  path: /api/auth
+env:
+  PORT: "3001"
+  RABBITMQ_HOST: rabbitmq
+secretRefs:
+  - auth-service-secrets       # materialized by External Secrets from Secrets Manager
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits:   { memory: 256Mi }
