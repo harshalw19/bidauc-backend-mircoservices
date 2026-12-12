@@ -1,43 +1,34 @@
 'use strict';
 
-const jwt = require('jsonwebtoken');
-const config = require('../config');
+// ─── Authentication: gateway-asserted identity ────────────
+// Firebase ID tokens are verified ONCE, at the API gateway (Nginx
+// auth_request → auth-service /internal/verify). The gateway then sets
+// X-User-Id / X-User-Role / X-Firebase-Uid on the proxied request and strips
+// any client-supplied copies of those headers.
+//
+// This service may trust the headers ONLY because:
+//   1. its port is not published (docker-compose) / it has no Ingress (EKS)
+//   2. a NetworkPolicy admits traffic from the gateway and peer services only
+// If either stops being true, this middleware becomes an auth bypass.
+//
+// Authorization (who may do what) stays in the route handlers.
 
-// Note: job-service does not need to query User from DB
-// JWT payload contains userId which is sufficient
-// We only need the decoded token data for authorization
+const requireAuth = (req, res, next) => {
+  const userId = req.get('x-user-id');
+  const role = req.get('x-user-role');
+  const firebaseUid = req.get('x-firebase-uid');
 
-const authMiddleware = (req, res, next) => {
-  try {
-    let token = req.cookies.access_token;
-
-    if (!token) {
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.substring(7);
-      }
+  if (!userId || !role) {
+    if (firebaseUid) {
+      // Signed in with Firebase but /api/auth/register not finished (or the
+      // client hasn't refreshed its token since claims were set).
+      return res.status(403).json({ code: 'registration_incomplete', message: 'Complete registration first' });
     }
-
-    if (!token) {
-      return res.status(401).json({ message: 'Not authenticated' });
-    }
-
-    const decoded = jwt.verify(token, config.jwt.secret);
-
-    // Attach decoded token data to request
-    // role and userId come from JWT payload
-    req.user = {
-      _id: decoded.userId,
-      role: decoded.role
-    };
-
-    next();
-  } catch (error) {
-    if (error.name === 'TokenExpiredError') {
-      return res.status(401).json({ message: 'Token expired' });
-    }
-    return res.status(401).json({ message: 'Invalid token' });
+    return res.status(401).json({ code: 'not_authenticated', message: 'Not authenticated' });
   }
+
+  req.user = { _id: userId, role, firebaseUid };
+  return next();
 };
 
-module.exports = authMiddleware;
+module.exports = requireAuth;

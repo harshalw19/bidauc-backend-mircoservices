@@ -69,7 +69,7 @@ const publishEvent = (routingKey, data) => {
 // ─── Get User By ID ───────────────────────────────────────
 router.get('/:id', async (req, res) => {
   try {
-    const user = await User.findById(req.params.id).select('-password');
+    const user = await User.findById(req.params.id);
 
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
@@ -103,7 +103,7 @@ router.patch('/:id', authMiddleware, async (req, res) => {
       id,
       updateData,
       { new: true }
-    ).select('-password');
+    );
 
     if (!user) {
       return res.status(404).json({ message: 'User not found' });

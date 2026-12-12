@@ -4,11 +4,11 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
-const cookieParser = require('cookie-parser');
 const config = require('./config');
 const connectDatabase = require('./config/database');
 const { connectPublisher, publishEvent } = require('./config/rabbitmq');
 const authRoutes = require('./routes/auth');
+const internalRoutes = require('./routes/internal');
 const User = require('./models/User');
 
 const app = express();
@@ -16,12 +16,11 @@ const app = express();
 // ─── Middleware ───────────────────────────────────────────
 app.use(cors({
   origin: config.cors.allowedOrigins,
-  credentials: true,
+  // Bearer tokens, not cookies → no credentials, and no CSRF surface
+  allowedHeaders: ['Content-Type', 'Authorization'],
   optionsSuccessStatus: 200
 }));
-app.use(express.json());
-app.use(cookieParser());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '100kb' }));
 
 // ─── Health Check ─────────────────────────────────────────
 app.get('/health', (req, res) => {
@@ -34,6 +33,7 @@ app.get('/health', (req, res) => {
 
 // ─── Routes ───────────────────────────────────────────────
 app.use('/api/auth', authRoutes);
+app.use('/internal', internalRoutes);   // gateway-only, see routes/internal.js
 
 // ─── 404 Handler ──────────────────────────────────────────
 app.use((req, res) => {
@@ -63,7 +63,7 @@ const publishExistingUsers = async () => {
     // Wait for RabbitMQ channel to be ready
     await new Promise(resolve => setTimeout(resolve, 3000));
 
-    const users = await User.find({}).select('-password');
+    const users = await User.find({});
     console.log(`📤 Publishing ${users.length} existing users to user-service...`);
 
     for (const user of users) {
@@ -71,6 +71,7 @@ const publishExistingUsers = async () => {
         _id: user._id,
         name: user.name,
         phone: user.phone,
+        email: user.email,
         role: user.role,
         profilePhoto: user.profilePhoto || '',
         address: user.address || '',

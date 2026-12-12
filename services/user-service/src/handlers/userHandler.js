@@ -11,8 +11,8 @@ const handleUserRegistered = async (data) => {
       {
         $set: {
           name: data.name,
-          phone: data.phone,
-          password: data.phone,
+          phone: data.phone || undefined,
+          email: data.email || undefined,
           role: data.role,
           profilePhoto: data.profilePhoto || '',
           address: data.address || '',
@@ -45,7 +45,9 @@ const handleUserUpdated = async (data) => {
           profilePhoto: data.profilePhoto || '',
           address: data.address || '',
           bio: data.bio || '',
-          skills: data.skills || []
+          skills: data.skills || [],
+          // role changes are made by an admin in auth-service
+          ...(data.role && { role: data.role })
         }
       },
       { new: true }

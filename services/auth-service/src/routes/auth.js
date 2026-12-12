@@ -1,224 +1,191 @@
 'use strict';
 
 const express = require('express');
-const router = express.Router();
-const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
-const twilio = require('twilio');
+const mongoose = require('mongoose');
 const User = require('../models/User');
-const Otp = require('../models/Otp');
-const authMiddleware = require('../middleware/auth');
-const config = require('../config');
+const { auth } = require('../config/firebase');
+const { requireFirebaseToken } = require('../auth/tokenVerifier');
+const { claimsMatch, syncClaims } = require('../auth/claims');
 const { publishEvent } = require('../config/rabbitmq');
 
-const otpClient = new twilio(
-  config.twilio.accountSid,
-  config.twilio.authToken
-);
+const router = express.Router();
 
-// ─── Helpers ─────────────────────────────────────────────
+// Sign-in (OTP, Google popup, email/password) now happens entirely between
+// the browser and Firebase. This service only:
+//   1. maps a Firebase UID → BidAuc domain user (Mongo _id + role)
+//   2. keeps Firebase custom claims in sync with MongoDB
+//   3. answers the gateway's /internal/verify calls (see routes/internal.js)
+//
+// Every route here verifies the Firebase ID token itself (cached), so
+// auth-service never depends on gateway-injected headers.
 
-const generateTokens = (userId, role) => {
-  const accessToken = jwt.sign(
-    { userId, role },
-    config.jwt.secret,
-    { expiresIn: '7d' }
-  );
-  const refreshToken = jwt.sign(
-    { userId, role },
-    config.jwt.secret,
-    { expiresIn: '7d' }
-  );
-  return { accessToken, refreshToken };
+const SELF_ASSIGNABLE_ROLES = ['seeker', 'provider'];
+
+const toPublicUser = (user) => {
+  const obj = user.toObject();
+  delete obj.__v;
+  return obj;
 };
 
-const setTokenCookies = (res, accessToken, refreshToken) => {
-  res.cookie('access_token', accessToken, {
-    httpOnly: true,
-    secure: config.nodeEnv === 'production',
-    sameSite: 'lax',
-   maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-  res.cookie('refresh_token', refreshToken, {
-    httpOnly: true,
-    secure: config.nodeEnv === 'production',
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-
-  
-};
-
-
-//Pushing some dummy change to test auth ci pipeline.
-
-
-
-// ─── Routes ──────────────────────────────────────────────
-
-// Send OTP
-router.post('/send-otp', async (req, res) => {
-  try {
-    const { phone } = req.body;
-
-    if (!phone) {
-      return res.status(400).json({ message: 'Phone number is required' });
-    }
-
-    await Otp.deleteMany({ phone });
-
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
-    await new Otp({ phone, otp, isUsed: false }).save();
-
-    // otpClient.messages
-    // .create({
-    //     body: 'Your OTP for BidAuc is: ' + otp,
-    //     from: process.env.SEND_OTP_FROM_NUMBER,
-    //     to: '+91' + phone
-    // })
-    // .then(message => console.log(message.sid));
-
-    
-    console.log(`OTP for ${phone}: ${otp}`);
-
-    res.json({
-      message: 'OTP sent successfully',
-      expiresIn: 50,
-      otp: config.nodeEnv === 'development' ? otp : undefined
-    });
-  } catch (error) {
-    res.status(500).json({ message: 'Error sending OTP', error: error.message });
-  }
-});
-
-// Verify OTP
-router.post('/verify-otp', async (req, res) => {
-  try {
-    const { phone, otp } = req.body;
-
-    console.log('verify-otp called with:', { phone, otp });
-
-    if (!phone || !otp) {
-      return res.status(400).json({ message: 'Phone and OTP are required' });
-    }
-
-    const otpRecord = await Otp.findOne({ phone, otp, isUsed: false });
-    console.log('OTP record found:', otpRecord);
-
-    if (!otpRecord) {
-      return res.status(400).json({ message: 'Invalid or expired OTP' });
-    }
-
-    otpRecord.isUsed = true;
-    console.log('Saving OTP record...');
-    await otpRecord.save();
-    console.log('OTP record saved');
-
-    console.log('Finding user with phone:', phone);
-    const user = await User.findOne({ phone }).select('-password');
-    console.log('User found:', user);
-
-    if (user) {
-      console.log('Generating tokens for existing user');
-      const { accessToken, refreshToken } = generateTokens(user._id, user.role);
-      setTokenCookies(res, accessToken, refreshToken);
-      return res.json({ user, isNewUser: false });
-    }
-
-    return res.json({ phone, isNewUser: true });
-  } catch (error) {
-    console.error('verify-otp ERROR:', error);
-    res.status(500).json({ message: 'Error verifying OTP', error: error.message });
-  }
-});
-
-// Register
-router.post('/register', async (req, res) => {
-  try {
-    const { phone, name, role } = req.body;
-
-    if (!phone || !name || !role) {
-      return res.status(400).json({ message: 'Phone, name, and role are required' });
-    }
-
-    if (!['seeker', 'provider'].includes(role)) {
-      return res.status(400).json({ message: 'Invalid role' });
-    }
-
-    const existingUser = await User.findOne({ phone });
-    if (existingUser) {
-      return res.status(400).json({ message: 'User already exists' });
-    }
-
-    const hashedPassword = await bcrypt.hash(phone, 10);
-
-    const user = new User({ phone, name, role, password: hashedPassword });
-    await user.save();
-
-    publishEvent('user.registered', {
+const userEventPayload = (user) => ({
   _id: user._id,
   name: user.name,
   phone: user.phone,
+  email: user.email,
   role: user.role,
-  profilePhoto: user.profilePhoto,
-  address: user.address,
-  bio: user.bio,
-  skills: user.skills,
+  profilePhoto: user.profilePhoto || '',
+  address: user.address || '',
+  bio: user.bio || '',
+  skills: user.skills || [],
   createdAt: user.createdAt
 });
 
-    const { accessToken, refreshToken } = generateTokens(user._id, user.role);
+// ─── POST /api/auth/session ──────────────────────────────
+// Called by the frontend right after any Firebase sign-in (and on page load).
+// Returns the BidAuc profile, or isNewUser=true → frontend shows RoleSelection.
+// Also self-heals claims drift (DB is source of truth).
+router.post('/session', requireFirebaseToken, async (req, res, next) => {
+  try {
+    const { uid, phone_number: phone, email, name } = req.identity;
+    const user = await User.findOne({ firebaseUid: uid });
 
-    setTokenCookies(res, accessToken, refreshToken);
+    if (!user) {
+      return res.json({
+        isNewUser: true,
+        // Pre-fill hints for the registration form (from the verified token)
+        identity: { phone: phone || null, email: email || null, name: name || '' }
+      });
+    }
 
-    const userResponse = user.toObject();
-    delete userResponse.password;
+    let claimsUpdated = false;
+    if (!claimsMatch(req.identity, user)) {
+      await syncClaims(user);
+      claimsUpdated = true;
+    }
 
-    res.status(201).json({ user: userResponse });
+    return res.json({ isNewUser: false, claimsUpdated, user: toPublicUser(user) });
   } catch (error) {
-    res.status(500).json({ message: 'Error registering user', error: error.message });
+    return next(error);
   }
 });
 
-// Get current user
-router.get('/me', authMiddleware, async (req, res) => {
-  res.json({ user: req.user });
-});
-
-// Logout
-router.post('/logout', (req, res) => {
-  res.clearCookie('access_token');
-  res.clearCookie('refresh_token');
-  res.json({ message: 'Logged out successfully' });
-});
-
-// Refresh token
-router.post('/refresh', (req, res) => {
+// ─── POST /api/auth/register ─────────────────────────────
+// Body: { name, role }. Phone/email come ONLY from the verified token.
+// (The old endpoint accepted `phone` from the body → anyone could register
+//  an account against someone else's number without an OTP.)
+router.post('/register', requireFirebaseToken, async (req, res, next) => {
   try {
-    const refreshToken = req.cookies.refresh_token;
+    const { uid, phone_number: phone, email, email_verified: emailVerified } = req.identity;
+    const provider = req.identity.firebase.sign_in_provider;
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const { role } = req.body;
 
-    if (!refreshToken) {
-      return res.status(401).json({ message: 'Refresh token not found' });
+    if (!name || name.length > 100) {
+      return res.status(400).json({ message: 'Name is required (max 100 characters)' });
+    }
+    if (!SELF_ASSIGNABLE_ROLES.includes(role)) {
+      return res.status(400).json({ message: 'Role must be seeker or provider' });
+    }
+    if (await User.exists({ firebaseUid: uid })) {
+      return res.status(409).json({ message: 'User already registered' });
     }
 
-  const decoded = jwt.verify(refreshToken, config.jwt.secret);
-const accessToken = jwt.sign(
-  { userId: decoded.userId, role: decoded.role },
-  config.jwt.secret,
-  { expiresIn: config.jwt.accessExpiry }
-);
+    let user;
+    try {
+      user = await User.create({
+        firebaseUid: uid,
+        name,
+        role,
+        phone: phone || undefined,
+        // Store only verified emails — an unverified email is just a claim
+        email: email && emailVerified ? email : undefined,
+        signInProvider: provider
+      });
+    } catch (error) {
+      if (error.code === 11000) {
+        // Same phone/email already bound to a different Firebase account.
+        // Fix at the source: enable "one account per email" in Firebase and
+        // link providers client-side (linkWithCredential).
+        return res.status(409).json({ message: 'Phone or email already linked to another account' });
+      }
+      throw error;
+    }
 
-    res.cookie('access_token', accessToken, {
-      httpOnly: true,
-      secure: config.nodeEnv === 'production',
-      sameSite: 'lax',
-      maxAge: 15 * 60 * 1000
-    });
+    // If this fails the user still exists in Mongo; /session will self-heal
+    // the claims on the next call, so we don't roll back.
+    let claimsUpdated = false;
+    try {
+      await syncClaims(user);
+      claimsUpdated = true;
+    } catch (error) {
+      console.error(`❌ setCustomUserClaims failed for ${user._id}:`, error.message);
+    }
 
-    res.json({ message: 'Token refreshed' });
+    publishEvent('user.registered', userEventPayload(user));
+
+    return res.status(201).json({ user: toPublicUser(user), claimsUpdated });
   } catch (error) {
-    res.status(401).json({ message: 'Invalid refresh token' });
+    return next(error);
+  }
+});
+
+// ─── GET /api/auth/me ────────────────────────────────────
+router.get('/me', requireFirebaseToken, async (req, res, next) => {
+  try {
+    const user = await User.findOne({ firebaseUid: req.identity.uid });
+    if (!user) return res.status(404).json({ code: 'not_registered', message: 'Registration incomplete' });
+    return res.json({ user: toPublicUser(user) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// ─── POST /api/auth/sessions/revoke ──────────────────────
+// "Sign out of all devices". Refresh tokens die immediately; already-issued
+// ID tokens are rejected once the gateway's verify cache entry expires
+// (≤ AUTH_VERIFY_CACHE_TTL_MS) because checkRevoked=true.
+// Plain logout is client-side only: firebase.auth().signOut().
+router.post('/sessions/revoke', requireFirebaseToken, async (req, res, next) => {
+  try {
+    await auth.revokeRefreshTokens(req.identity.uid);
+    return res.json({ message: 'All sessions revoked' });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// ─── PATCH /api/auth/users/:userId/role (admin only) ─────
+// Authorization uses the DB role (source of truth), not the token claim.
+router.patch('/users/:userId/role', requireFirebaseToken, async (req, res, next) => {
+  try {
+    const caller = await User.findOne({ firebaseUid: req.identity.uid });
+    if (!caller || caller.role !== 'admin') {
+      return res.status(403).json({ message: 'Admin only' });
+    }
+
+    const { userId } = req.params;
+    const { role } = req.body;
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(400).json({ message: 'Invalid userId' });
+    }
+    if (!['seeker', 'provider', 'admin'].includes(role)) {
+      return res.status(400).json({ message: 'Invalid role' });
+    }
+
+    const user = await User.findByIdAndUpdate(userId, { role }, { new: true });
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    // DB first, then cache. Revoke so the old role can't be used for up to
+    // an hour on an existing ID token.
+    await syncClaims(user);
+    await auth.revokeRefreshTokens(user.firebaseUid);
+
+    publishEvent('user.updated', userEventPayload(user));
+    console.log(`🔐 AUDIT role_change target=${user._id} role=${role} by=${caller._id}`);
+
+    return res.json({ user: toPublicUser(user) });
+  } catch (error) {
+    return next(error);
   }
 });
 

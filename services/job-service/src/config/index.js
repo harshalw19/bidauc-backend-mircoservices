@@ -9,16 +9,13 @@ const config = {
     name: process.env.DB_NAME || 'job_service_db'
   },
 
-  jwt: {
-    secret: process.env.JWT_SECRET || 'your-secret-key-change-in-production'
-  },
 
   cors: {
     allowedOrigins: (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')
   }
 };
 
-const requiredEnvVars = ['JWT_SECRET'];
+const requiredEnvVars = [];
 
 requiredEnvVars.forEach((varName) => {
   if (!process.env[varName]) {

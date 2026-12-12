@@ -36,6 +36,25 @@ services:
     networks:
       - marketplace
 
+  # Firebase Auth emulator — replaces real Firebase locally and in CI.
+  # UI: http://localhost:4000  (OTP codes appear under Auth → users / logs)
+  firebase-emulator:
+    build:
+      context: ./docker/firebase-emulator
+    container_name: firebase-emulator
+    restart: unless-stopped
+    ports:
+      - "9099:9099"   # Auth emulator (browser SDK connects here)
+      - "4000:4000"   # Emulator UI
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9099/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - marketplace
+
   # ── MongoDB Instances (one per service) ─────────────────
 
   mongo-auth:
@@ -82,6 +101,8 @@ services:
     depends_on:
       mongo-auth:
         condition: service_started
+      firebase-emulator:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     healthcheck:
