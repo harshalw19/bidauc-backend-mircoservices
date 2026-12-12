@@ -11,9 +11,10 @@ frontend/node_modules/
 
 # Environment files
 .env
-services/**/.env
+services/**/*.env
 **/.env
 !**/.env.example
+docker/env
 
 # Logs
 logs/
