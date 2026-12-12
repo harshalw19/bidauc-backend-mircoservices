@@ -4,7 +4,6 @@ require('dotenv').config();
 
 const express = require('express');
 const cors = require('cors');
-const cookieParser = require('cookie-parser');
 const config = require('./config');
 const connectDatabase = require('./config/database');
 const { connectConsumer } = require('./config/rabbitmq');
@@ -16,11 +15,10 @@ const app = express();
 // ─── Middleware ───────────────────────────────────────────
 app.use(cors({
   origin: config.cors.allowedOrigins,
-  credentials: true,
+  allowedHeaders: ['Content-Type', 'Authorization'],
   optionsSuccessStatus: 200
 }));
 app.use(express.json());
-app.use(cookieParser());
 app.use(express.urlencoded({ extended: true }));
 
 // ─── Health Check ─────────────────────────────────────────

@@ -9,9 +9,6 @@ const config = {
     name: process.env.DB_NAME || 'payment_service_db'
   },
 
-  jwt: {
-    secret: process.env.JWT_SECRET || 'your-secret-key-change-in-production'
-  },
 
   razorpay: {
     keyId: process.env.RAZORPAY_KEY_ID || 'rzp_test_dummy',
@@ -29,7 +26,6 @@ const config = {
 };
 
 const requiredEnvVars = [
-  'JWT_SECRET',
   'RAZORPAY_KEY_ID',
   'RAZORPAY_KEY_SECRET',
   'BID_SERVICE_URL',

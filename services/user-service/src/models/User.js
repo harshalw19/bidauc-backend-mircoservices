@@ -8,19 +8,24 @@ const userSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  // Read model synced from auth-service events. _id === auth-service User._id.
+  // Phone/email are optional: Google / email users have no phone and
+  // phone users have no email. No credentials live here — Firebase owns them.
   phone: {
     type: String,
-    required: true,
     unique: true,
+    sparse: true,
     trim: true
   },
-  password: {
+  email: {
     type: String,
-    required: true
+    lowercase: true,
+    unique: true,
+    sparse: true
   },
   role: {
     type: String,
-    enum: ['seeker', 'provider'],
+    enum: ['seeker', 'provider', 'admin'],
     required: true
   },
   profilePhoto: {

@@ -9,9 +9,6 @@ const config = {
     name: process.env.DB_NAME || 'bid_service_db'
   },
 
-  jwt: {
-    secret: process.env.JWT_SECRET || 'your-secret-key-change-in-production'
-  },
 
   services: {
     jobServiceUrl: process.env.JOB_SERVICE_URL || 'http://localhost:3003'
@@ -22,7 +19,7 @@ const config = {
   }
 };
 
-const requiredEnvVars = ['JWT_SECRET', 'JOB_SERVICE_URL'];
+const requiredEnvVars = ['JOB_SERVICE_URL'];
 
 requiredEnvVars.forEach((varName) => {
   if (!process.env[varName]) {
